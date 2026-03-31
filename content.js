@@ -18,9 +18,9 @@ const SELECTORS = {
   /** Lazy-loaded sidebar (LinkedIn Recruiter / Hiring) */
   applicantListCollection: '[data-test-id="applicantListCollection"]',
   lazyColumn: '[data-component-type="lazycolumn"]',
-  /** Screening Q&A accordion (stable id substring from LinkedIn hiring UI) */
+  /** Screening Q&A accordion (stable id / componentkey from LinkedIn hiring UI; casing varies) */
   screeningExpanded:
-    "#AccordionInternalScreeningQuestionsState_expanded_content, [id*='ScreeningQuestionsState_expanded_content'], [id*='AccordionInternalScreeningQuestions'][id*='expanded_content']",
+    "#AccordionInternalscreeningQuestionsState_expanded_content, #AccordionInternalScreeningQuestionsState_expanded_content, [id*='ScreeningQuestionsState_expanded_content' i], [componentkey*='ScreeningQuestionsState_expanded_content' i]",
   /** Collapsed screening accordion (click to reveal Q&A) */
   screeningAccordionClosed:
     '[componentkey*="ScreeningQuestionsState_closed"], [componentkey*="screeningQuestionsState_closed"]',
@@ -65,8 +65,13 @@ function parseIdsFromSearchParams(url) {
  * Google Apps Script Web App URL (Deploy → Web app → copy URL, must end with /exec).
  * Leave "" to skip sending rows to Sheets (console only).
  */
+// live url
+// const GOOGLE_SHEET_WEB_APP_URL =
+//   "https://script.google.com/macros/s/AKfycbwVphvPWdN6SJOdtGM4poQ-nhCt8v-M6XojMaOirZQUbotaqLt0hWohGyNHBdVcFmXlKA/exec";
+
+// development url
 const GOOGLE_SHEET_WEB_APP_URL =
-  "https://script.google.com/macros/s/AKfycbwVphvPWdN6SJOdtGM4poQ-nhCt8v-M6XojMaOirZQUbotaqLt0hWohGyNHBdVcFmXlKA/exec";
+  "https://script.google.com/macros/s/AKfycbwJUJONWShG_tFxU5-aSnhBX011Yif2hYZ9QXqiYJ15r628Pq0pRNvf4lM07uFWCTwP_g/exec";
 
 function sendRowToGoogleSheet(row) {
   if (!GOOGLE_SHEET_WEB_APP_URL) return;
@@ -274,8 +279,7 @@ function findApplicantNameFromProfileChrome(scope) {
       const al = el.getAttribute?.("aria-label");
       if (al) {
         const fromView = parseNameFromViewProfileAria(al);
-        if (fromView && !isPlaceholderApplicantName(fromView))
-          return fromView;
+        if (fromView && !isPlaceholderApplicantName(fromView)) return fromView;
         if (isLikelyPersonDisplayName(al) && !isGenericUiAriaLabel(al))
           return al.trim();
       }
@@ -686,19 +690,122 @@ function applicantDetailScope() {
   );
 }
 
-function findScreeningQuestionsRoot() {
-  const candidates = [
+function findScreeningAccordionExpandedByStableId() {
+  const matches = (s) =>
+    /AccordionInternal/i.test(s) &&
+    /ScreeningQuestionsState_expanded_content/i.test(s);
+
+  for (const el of document.querySelectorAll("[id]")) {
+    const id = el.getAttribute("id") || "";
+    if (matches(id)) return el;
+  }
+  for (const el of document.querySelectorAll("[componentkey]")) {
+    const ck = el.getAttribute("componentkey") || "";
+    if (matches(ck)) return el;
+  }
+  return null;
+}
+
+/**
+ * True if a line is LinkedIn's "Ideal answer" label (spacing/colon variants).
+ */
+function isIdealAnswerLine(text) {
+  const t = String(text || "")
+    .replace(/\s+/g, " ")
+    .replace(/[：﹕]/g, ":")
+    .trim();
+  return /^ideal\s+answer\s*:?\s*/i.test(t);
+}
+
+/**
+ * Among possible expanded panels, prefer one that actually contains screening text.
+ */
+function pickBestScreeningRoot(candidates) {
+  const uniq = [...new Set(candidates.filter(Boolean))];
+  if (uniq.length === 0) return null;
+  const scored = uniq.map((el) => {
+    const t = (el.innerText || "").replace(/\s+/g, " ");
+    const hasIdeal = /ideal\s+answer/i.test(t);
+    const rect = el.getBoundingClientRect?.();
+    const visible =
+      rect &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.bottom > 0 &&
+      rect.right > 0;
+    return { el, hasIdeal, visible, pCount: el.querySelectorAll("p").length };
+  });
+  scored.sort((a, b) => {
+    if (a.hasIdeal !== b.hasIdeal) return a.hasIdeal ? -1 : 1;
+    if (a.visible !== b.visible) return a.visible ? -1 : 1;
+    return b.pCount - a.pCount;
+  });
+  return scored[0].el;
+}
+
+function collectScreeningRootCandidates() {
+  const found = [];
+
+  const push = (el) => {
+    if (el) found.push(el);
+  };
+
+  push(findScreeningAccordionExpandedByStableId());
+
+  const selectors = [
+    "#AccordionInternalscreeningQuestionsState_expanded_content",
     "#AccordionInternalScreeningQuestionsState_expanded_content",
-    "[id*='ScreeningQuestionsState_expanded_content']",
+    "[id*='ScreeningQuestionsState_expanded_content' i]",
+    "[componentkey*='ScreeningQuestionsState_expanded_content' i]",
     "[id*='creeningQuestionsState_expanded_content']",
-    "[componentkey*='ScreeningQuestionsState_expanded_content']",
     "[componentkey*='creeningQuestionsState_expanded_content']",
     "[id*='AccordionInternalScreeningQuestions'][id*='expanded_content']",
     "[id*='AccordionInternal'][id*='ScreeningQuestions'][id*='expanded']",
   ];
-  for (const sel of candidates) {
-    const el = document.querySelector(sel);
-    if (el) return el;
+  for (const sel of selectors) {
+    try {
+      push(document.querySelector(sel));
+    } catch {
+      /* [attr*=val i] unsupported */
+    }
+  }
+
+  for (const el of document.querySelectorAll(
+    '[id*="creening"], [id*="AccordionInternal"], [id*="ScreeningQuestions"]',
+  )) {
+    const id = el.getAttribute("id") || "";
+    if (/ScreeningQuestionsState_expanded_content/i.test(id)) push(el);
+  }
+  for (const el of document.querySelectorAll("[componentkey]")) {
+    const ck = el.getAttribute("componentkey") || "";
+    if (/ScreeningQuestionsState_expanded_content/i.test(ck)) push(el);
+  }
+
+  return found;
+}
+
+function findScreeningQuestionsRoot() {
+  const candidates = collectScreeningRootCandidates();
+  const best = pickBestScreeningRoot(candidates);
+  if (best) return best;
+
+  const legacy = [
+    "#AccordionInternalscreeningQuestionsState_expanded_content",
+    "#AccordionInternalScreeningQuestionsState_expanded_content",
+    "[id*='ScreeningQuestionsState_expanded_content' i]",
+    "[componentkey*='ScreeningQuestionsState_expanded_content' i]",
+    "[id*='creeningQuestionsState_expanded_content']",
+    "[componentkey*='creeningQuestionsState_expanded_content']",
+    "[id*='AccordionInternalScreeningQuestions'][id*='expanded_content']",
+    "[id*='AccordionInternal'][id*='ScreeningQuestions'][id*='expanded']",
+  ];
+  for (const sel of legacy) {
+    try {
+      const el = document.querySelector(sel);
+      if (el) return el;
+    } catch {
+      /* [attr*=val i] unsupported in very old engines */
+    }
   }
 
   for (const el of document.querySelectorAll(
@@ -739,7 +846,7 @@ function findScreeningQuestionsRootFromHeading() {
   for (let i = 0; i < 12 && el; i += 1) {
     const t = el.innerText || "";
     if (
-      /Ideal answer:/i.test(t) &&
+      /ideal\s+answer/i.test(t) &&
       t.length > 40 &&
       el.querySelectorAll("p, span").length >= 4
     ) {
@@ -756,21 +863,14 @@ function hasScreeningContentVisible() {
   const root = findScreeningQuestionsRoot();
   if (root) {
     const t = root.innerText || "";
-    if (/Ideal answer:/i.test(t) && t.length > 20) return true;
-    const ps = root.querySelectorAll("p");
-    if (ps.length >= 2) {
-      const texts = [...ps]
-        .map((p) => (p.innerText || "").replace(/\s+/g, " ").trim())
-        .filter((x) => x.length > 0);
-      if (texts.length >= 2) return true;
-    }
+    if (/ideal\s+answer/i.test(t) && t.length > 20) return true;
   }
 
   const scope = applicantDetailScope();
   if (!scope) return false;
   const st = scope.innerText || "";
   return (
-    /Ideal answer:/i.test(st) &&
+    /ideal\s+answer/i.test(st) &&
     /screening question responses/i.test(st) &&
     st.length > 30
   );
@@ -900,17 +1000,13 @@ function parseScreeningParagraphLines(lines) {
     .filter(Boolean);
   if (trimmed.length < 2) return null;
 
-  const idealIdx = trimmed.findIndex((t) => /^Ideal answer:\s*/i.test(t));
-  if (idealIdx === -1) {
-    const question = trimmed[0];
-    const response = trimmed.slice(1).join(" | ");
-    if (/^(Essential|Preferred|Nice to have)$/i.test(question)) return null;
-    return { question, idealAnswer: "", response };
-  }
+  const idealIdx = trimmed.findIndex((t) => isIdealAnswerLine(t));
+  /** Real hiring screening always includes an "Ideal answer" line; blocks without it are e.g. experience. */
+  if (idealIdx === -1) return null;
 
   const question = trimmed.slice(0, idealIdx).join(" ").trim() || trimmed[0];
   const idealAnswer = trimmed[idealIdx]
-    .replace(/^Ideal answer:\s*/i, "")
+    .replace(/^ideal\s+answer\s*:?\s*/i, "")
     .trim();
   const response = trimmed
     .slice(idealIdx + 1)
@@ -961,17 +1057,39 @@ function extractLinesFromScreeningRow(row) {
     .filter(Boolean);
 }
 
+function findScreeningScopeForIdealWalk() {
+  const primary = findScreeningQuestionsRoot();
+  if (primary && /ideal\s+answer/i.test(primary.innerText || "")) {
+    return primary;
+  }
+  const detail = applicantDetailScope();
+  if (!detail) return primary;
+  const candidates = [...detail.querySelectorAll("[id], [componentkey]")].filter(
+    (el) => {
+      const s =
+        (el.getAttribute("id") || "") +
+        (el.getAttribute("componentkey") || "");
+      return /ScreeningQuestionsState_expanded_content/i.test(s);
+    },
+  );
+  const fallback = pickBestScreeningRoot(candidates);
+  if (fallback && /ideal\s+answer/i.test(fallback.innerText || "")) {
+    return fallback;
+  }
+  return primary || fallback;
+}
+
 /**
- * Last resort: find "Ideal answer:" lines in applicant detail (works when ids / `p` layout differ).
+ * Last resort: find "Ideal answer" lines inside the screening panel (when flat `p` walk misses).
  */
 function scrapeScreeningQuestionsByIdealAnswer() {
-  const scope = applicantDetailScope();
+  const scope = findScreeningScopeForIdealWalk();
   if (!scope) return [];
 
   const idealEls = [];
   for (const el of scope.querySelectorAll("p")) {
     const t = (el.innerText || "").replace(/\s+/g, " ").trim();
-    if (/^Ideal answer:\s*/i.test(t) && t.length < 800) {
+    if (isIdealAnswerLine(t) && t.length < 800) {
       idealEls.push(el);
     }
   }
@@ -979,7 +1097,7 @@ function scrapeScreeningQuestionsByIdealAnswer() {
     for (const el of scope.querySelectorAll("span")) {
       if (el.children.length > 0) continue;
       const t = (el.innerText || "").replace(/\s+/g, " ").trim();
-      if (/^Ideal answer:\s*/i.test(t) && t.length < 800) {
+      if (isIdealAnswerLine(t) && t.length < 800) {
         idealEls.push(el);
       }
     }
@@ -1024,6 +1142,7 @@ function scrapeScreeningQuestions() {
 
   const tryDiv = (div) => {
     if (!div || div.tagName !== "DIV") return;
+    if (!div.textContent || !/Ideal answer/i.test(div.textContent)) return;
     let ps = [...div.querySelectorAll(":scope > p")]
       .map((p) => p.innerText || "")
       .map((t) => t.replace(/\s+/g, " ").trim())
@@ -1040,37 +1159,38 @@ function scrapeScreeningQuestions() {
   };
 
   if (root) {
-    for (const child of root.children) {
-      tryDiv(child);
+    const ps = [...root.querySelectorAll("p")]
+      .map((p) => (p.innerText || "").replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    for (let i = 0; i < ps.length; i++) {
+      if (!isIdealAnswerLine(ps[i])) continue;
+      const idealIdx = i;
+      const question = ps[idealIdx - 1];
+      if (!question || /^(Essential|Preferred|Nice to have)$/i.test(question)) {
+        continue;
+      }
+      const idealAnswer = ps[idealIdx]
+        .replace(/^ideal\s+answer\s*:?\s*/i, "")
+        .trim();
+      const response = ps[idealIdx + 1] || "";
+      pushParsed({ question, idealAnswer, response });
     }
 
     if (out.length === 0) {
-      root.querySelectorAll("div").forEach((div) => {
-        const direct = div.querySelectorAll(":scope > p");
-        const spans = div.querySelectorAll(":scope > span");
-        if (direct.length >= 2 || spans.length >= 2) tryDiv(div);
-      });
+      for (const child of root.children) {
+        tryDiv(child);
+      }
     }
 
     if (out.length === 0) {
-      const ps = [...root.querySelectorAll("p")]
-        .map((p) => (p.innerText || "").replace(/\s+/g, " ").trim())
-        .filter(Boolean);
-      for (let i = 0; i < ps.length; i++) {
-        if (!/^Ideal answer:\s*/i.test(ps[i])) continue;
-        const idealIdx = i;
-        const question = ps[idealIdx - 1];
-        if (
-          !question ||
-          /^(Essential|Preferred|Nice to have)$/i.test(question)
-        ) {
-          continue;
+      try {
+        for (const div of root.querySelectorAll(":scope div:has(> p)")) {
+          tryDiv(div);
         }
-        const idealAnswer = ps[idealIdx]
-          .replace(/^Ideal answer:\s*/i, "")
-          .trim();
-        const response = ps[idealIdx + 1] || "";
-        pushParsed({ question, idealAnswer, response });
+      } catch {
+        for (const div of root.querySelectorAll("div")) {
+          tryDiv(div);
+        }
       }
     }
   }
@@ -1766,7 +1886,14 @@ async function runHarvestOnThisPage() {
   if (!error) {
     try {
       await expandScreeningQuestionsAccordion();
-      screeningList = scrapeScreeningQuestions();
+      const sr = findScreeningQuestionsRoot();
+      sr?.scrollIntoView?.({ block: "center", behavior: "instant" });
+      await sleep(400);
+      for (let attempt = 0; attempt < 8; attempt++) {
+        screeningList = scrapeScreeningQuestions();
+        if (screeningList.length > 0) break;
+        await sleep(500);
+      }
     } catch {
       /* screening section missing or accordion failed */
     }
